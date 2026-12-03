@@ -5,7 +5,7 @@ import { ownerEmail } from '../../lib/auth.js';
 import { folderId, listVideos, videoInFolder, streamVideo, canTrash, trashVideo, fileModified, startUpload, uploadChunk, cancelUpload } from '../../lib/google.js';
 import { transcribe, polish, summarize } from '../../lib/ai.js';
 import { saveImage, imageResponse, deleteImage } from '../../lib/images.js';
-import { health, sawService, shareProgress, dueOf, setDue, dueAlerts, exportAll, orphans, cleanup } from '../../lib/ops.js';
+import { health, sawService, shareProgress, dueOf, setDue, dueAlerts, exportAll, orphans, cleanup, todo } from '../../lib/ops.js';
 import { listNotes, putNote, deleteNote, getVideo, patchVideo, STATUSES, usedToday, addAllowance, dailyLimit,
   cleanLimit, sendDigests, addReply, deleteReply, rememberNames, previousVersions, carryNotes, versionOf, followLatest } from '../../lib/core.js';
 
@@ -38,6 +38,7 @@ export const onRequest = handle(async ({ request, env, params, waitUntil }) => {
   // ---------- 系統狀態, backup, cleanup ----------
   if (path === '/health' && method === 'GET') return json(await health(env, d, await getConfig(d)));
   if (path === '/export' && method === 'GET') return json(await exportAll(d));
+  if (path === '/todo' && method === 'GET') return json({ videos: await todo(env, d) });
   if (path === '/cleanup' && method === 'GET') return json({ orphans: await orphans(env, d) });
   if (path === '/cleanup' && method === 'POST') return json({ cleared: await cleanup(env, d, (await body(request)).ids) });
 
@@ -234,7 +235,13 @@ export const onRequest = handle(async ({ request, env, params, waitUntil }) => {
     await dueAlerts(d, env).catch(err => console.error('due alerts', err));
     waitUntil(sendDigests(d, env).catch(err => console.error('digest', err)));
     const { results } = await d.prepare('SELECT id, at, kind, share, text FROM alerts WHERE seen = 0 ORDER BY at DESC LIMIT 20').all();
-    return json({ alerts: results });
+    // the video each alert is about: the one its share link shows now
+    const where = {};
+    for (const id of new Set(results.map(a => a.share).filter(Boolean))) {
+      const cur = await getKv(d, 'sharecur:' + id, null);
+      where[id] = cur?.id || (await d.prepare('SELECT video FROM shares WHERE id = ?').bind(id).first())?.video || null;
+    }
+    return json({ alerts: results.map(a => ({ ...a, video: where[a.share] || null })) });
   }
   if (path === '/alerts/seen' && method === 'POST') {
     await d.prepare('UPDATE alerts SET seen = 1 WHERE seen = 0').run();
