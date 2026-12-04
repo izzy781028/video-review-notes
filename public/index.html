@@ -305,7 +305,7 @@
   .dGroup.open .dOlder, body.picking .dOlder { display: flex; }
   .dMore { align-self: flex-start; margin-left: 18px; padding: 2px 10px; font-size: 12px; min-height: 0 !important; border-radius: 99px; color: var(--ink-2); box-shadow: none; }
   body.picking .dMore { display: none; }
-  #folderTools { margin-top: 8px; } #folderTools[hidden] { display: none; }
+  #folderTools { margin-top: 8px; } #folderSort { flex: none; padding: 6px 8px; font-size: 13px; } #folderTools[hidden] { display: none; }
   #folderSeg { overflow-x: auto; max-width: 100%; } #folderSeg button { white-space: nowrap; flex: none; }
   /* 待辦總覽: with no video open, the right panel lists every open note in the folder */
   body:not(.home) #todoView { display: none; }
@@ -548,6 +548,9 @@
         </div>
         <div id="folderTools" class="listTools" hidden>
           <input id="folderSearch" type="search" placeholder="搜尋影片" aria-label="搜尋影片">
+          <select id="folderSort" aria-label="排序" title="排序">
+            <option value="new">最新上傳在前</option><option value="old">最早上傳在前</option><option value="name">依檔名</option>
+          </select>
           <span class="seg" id="folderSeg">
             <button data-ff="all" class="on">全部</button><button data-ff="fresh">有新意見</button><button data-ff="changes">需要修改</button>
             <button data-ff="review">待審</button><button data-ff="approved">已核准</button>
@@ -1155,7 +1158,7 @@
   let folderState = { files: [], canDelete: false, q: '', f: 'all', open: new Set() };
   async function listServerVideos() {
     const list = $('#driveList');
-    $('#drive').hidden = false; $('#drivePath').textContent = '最新的在最上面';
+    $('#drive').hidden = false;
     if (!folderState.files.length) list.innerHTML = '<div class="small muted">讀取中…</div>';
     try {
       const { files, canDelete, canUpload } = await api.req('/videos');
@@ -1169,14 +1172,20 @@
     }
     loadTodo();
   }
+  // date and time the file last arrived in Drive (an overwrite counts), so several cuts on one day can be told apart
+  const fmtUploaded = t => { const d = new Date(t); return isNaN(d) ? '' : d.toLocaleDateString('zh-TW') + ' ' + d.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }); };
+  const SORTS = { new: (a, b) => b.modifiedTime.localeCompare(a.modifiedTime), old: (a, b) => a.modifiedTime.localeCompare(b.modifiedTime),
+    name: (a, b) => a.name.localeCompare(b.name, 'zh-Hant', { numeric: true }) };
   const FOLDER_FILTERS = { all: () => true, fresh: f => f.fresh > 0, changes: f => f.status === 'changes', review: f => (f.status || 'review') === 'review', approved: f => f.status === 'approved' };
   function renderFolder() {
-    const { files, canDelete, q, f, open } = folderState, list = $('#driveList');
+    const { canDelete, q, f, open } = folderState, list = $('#driveList');
+    const sort = store.get('vrn.folderSort', 'new'), files = [...folderState.files].sort(SORTS[sort] || SORTS.new);
+    $('#folderSort').value = sort; $('#drivePath').textContent = { new: '最新上傳在前', old: '最早上傳在前', name: '依檔名' }[sort] || '';
     const row = x => `<div class="dRow" data-id="${esc(x.id)}" data-name="${esc(x.name)}" data-notes="${x.notes || 0}"><span class="dCheck" aria-hidden="true">${ic('check')}</span><button class="dItem" data-remote="${esc(x.id)}" data-name="${esc(x.name)}">
           <div class="th">${ic('play')}</div>
           <span><span class="nm">${esc(x.name)}</span><br><span class="sub">${[fmtDur(x.videoMediaMetadata?.durationMillis),
             x.videoMediaMetadata?.height ? x.videoMediaMetadata.height + 'p' : '', fmtSize(+x.size),
-            new Date(x.modifiedTime).toLocaleDateString('zh-TW')].filter(Boolean).join(' · ')}</span><br>
+            fmtUploaded(x.modifiedTime)].filter(Boolean).join(' · ')}</span><br>
             ${statusChip(x.status)} ${x.notes ? `<span class="chip">${x.notes} 則意見</span>` : ''} ${x.fresh ? `<span class="chip fresh">${x.fresh} 則新意見</span>` : ''}</span>
         </button>${canDelete ? `<button class="dDel" data-del="${esc(x.id)}" data-name="${esc(x.name)}" data-notes="${x.notes}" title="移到 Google Drive 垃圾桶" aria-label="刪除 ${esc(x.name)}">${ic('trash')}</button>` : ''}</div>`;
     $('#folderSeg').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.ff === f));
@@ -1192,13 +1201,14 @@
     for (const x of files) { const v = versionOf(x.name), key = v ? v.family : 'file:' + x.id; (groups.get(key) || groups.set(key, []).get(key)).push({ x, v: v?.v ?? 0 }); }
     list.innerHTML = [...groups].map(([key, g]) => {
       if (g.length < 2) return row(g[0].x);
-      g.sort((a, b) => b.v - a.v);
+      g.sort((a, b) => b.v - a.v || b.x.modifiedTime.localeCompare(a.x.modifiedTime));
       const older = g.slice(1), fresh = older.reduce((t, o) => t + (o.x.fresh || 0), 0), isOpen = open.has(key);
       return `<div class="dGroup${isOpen ? ' open' : ''}">${row(g[0].x)}
         <button class="dMore" data-group="${esc(key)}">${isOpen ? '收起舊版本' : `還有 ${older.length} 個舊版本`}${fresh ? `・${fresh} 則新意見` : ''}</button>
         <div class="dOlder">${older.map(o => row(o.x)).join('')}</div></div>`;
     }).join('');
   }
+  $('#folderSort').onchange = e => { store.set('vrn.folderSort', e.target.value); renderFolder(); };
   $('#folderSearch').addEventListener('input', e => { folderState.q = e.target.value; renderFolder(); });
   $('#folderSeg').onclick = e => { const b = e.target.closest('[data-ff]'); if (b) { folderState.f = b.dataset.ff; renderFolder(); } };
 
