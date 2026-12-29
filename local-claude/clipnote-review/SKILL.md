@@ -19,7 +19,7 @@ python3 ~/.claude/skills/clipnote-review/clipnote.py <指令>
 
 以下用 `clipnote` 代表上面這串。
 
-**有片語連接器時優先用它。** 如果工具清單裡有 `mcp__clipnote__*`（list_videos、get_inbox、get_worklist、get_notes、get_note_images、set_done、record_decision、reply_to_note…），讀意見、看截圖和參考圖、標已修改、記決定都直接用這些工具，不用跑 clipnote.py。要開始改一支片時先用 **get_worklist**：只列確定要改的意見，依類型（字幕、聲音、調色、圖像、剪接）分組、照時間排，一則講好幾件事的會拆成 #5.1、#5.2 分到各組，有畫面標記的直接附截圖。意見用編號（#5）指定，set_done、record_decision 可以用 notes 一次處理多則。clipnote.py 仍然用在連接器做不到的事：上傳審片檔（upload、wait）和備份（backup）。沒有連接器時，照下面的指令做。
+**有片語連接器時優先用它。** 如果工具清單裡有 `mcp__clipnote__*`（list_videos、get_inbox、get_worklist、get_notes、get_note_images、set_done、record_decision、reply_to_note、get_share_link…），讀意見、看截圖和參考圖、標已修改、記決定都直接用這些工具，不用跑 clipnote.py。要開始改一支片時先用 **get_worklist**：只列確定要改的意見，依類型（字幕、聲音、調色、圖像、剪接）分組、照時間排，一則講好幾件事的會拆成 #5.1、#5.2 分到各組，有畫面標記的直接附截圖。意見用編號（#5）指定，set_done、record_decision 可以用 notes 一次處理多則。clipnote.py 仍然用在連接器做不到的事：上傳審片檔（upload、wait）和備份（backup）。沒有連接器時，照下面的指令做。
 
 ## 開始前先檢查
 
@@ -92,7 +92,7 @@ clipnote check
    ```bash
    clipnote wait "20261019_夏日新品_形象片_C Copy.mp4"
    ```
-5. 回報使用者：檔名、已經出現在片語，可以打開片語看片或分享給客戶。分享連結要使用者在片語網頁上按「分享給外部審片」，這個 skill 不建立分享連結。
+5. 回報使用者：檔名、已經出現在片語，可以打開片語看片或分享給客戶。使用者要分享連結時，用連接器的 **get_share_link**：預設給客戶，內部審片用 `audience: internal`；有現成的連結會沿用（會自動開最新版），沒有才產生新的。使用者沒要求就不要自己產生，也不要自己把連結傳給別人。沒有連接器時，請使用者在片語網頁上按「分享」。
 
 ## 流程二：讀新的審片意見 → 依來源處理
 

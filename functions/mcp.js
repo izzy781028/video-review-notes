@@ -7,6 +7,7 @@ import { db, getKv, setKv } from '../lib/db.js';
 import { ownerEmail } from '../lib/auth.js';
 import { HttpError } from '../lib/http.js';
 import { timecode } from '../lib/timecode.js';
+import { versionOf } from '../lib/core.js';
 
 const VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const STATUS = { review: '待審', changes: '需要修改', approved: '已核准' };
@@ -22,6 +23,8 @@ const INSTRUCTIONS = `片語（Clipnote）是阿湯的線上審片工具：阿�
 - 有畫面標記（箭頭、方框、手繪、畫面位置）或「附了參考圖」的意見，先看圖再判斷指的是哪裡（get_notes / get_worklist 會附截圖，參考圖用 get_note_images 看）。參考圖是想要的樣子（風格、字型、配色、構圖），照意見文字判斷要參考哪一部分，不要整張照抄。
 - 改好就用 set_done 標記，可以一次傳多則（notes）；record_decision 也一樣。reply_to_note 的回覆客戶看得到，送出前先給使用者看內容並得到同意。
 - 時間碼格式 時:分:秒:格。「從 X 帶入」的意見是上一版延續下來的，時間碼可能已隨剪接變動。
+- 使用者要分享連結時用 get_share_link：有能用的舊連結就給舊的（連結會自動開最新版，不用每版重做），沒有才產生新的。使用者沒要求就不要自己產生；get_notes / get_worklist 開頭會列出現有的連結。
+- 連結分「客戶」和「內部」：內部連結看得到所有人的意見，不能給客戶。回報連結時說清楚是哪一種、到期日；有密碼的話提醒使用者分開傳。連結只交給使用者，不要自己傳給別人。
 - 看新動態用 get_inbox；使用者確認看過後用 ack_inbox，下次 get_inbox 就只列之後的新意見。`;
 
 const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
@@ -51,6 +54,14 @@ const TOOLS = [
       comment: str('改法或不改的原因（選填）') }, required: ['video', 'decision'] } },
   { name: 'reply_to_note', description: '在一則意見下面回覆。客戶看得到這則回覆，送出前先讓使用者確認內容。',
     inputSchema: { type: 'object', properties: { video: VIDEO, note: NOTE, text: str('回覆內容') }, required: ['video', 'note', 'text'] } },
+  { name: 'get_share_link', description: '拿一支影片的分享連結：有能用的就給現有的，沒有就產生一條。使用者要連結時才用。',
+    inputSchema: { type: 'object', properties: { video: VIDEO,
+      audience: str('client = 給客戶（預設）、internal = 內部審片（看得到所有人的意見，不能給客戶）。檔名有「內部」的影片只能 internal', { enum: ['client', 'internal'] }),
+      label: str('這條連結給誰，例如「陳小姐（ABC 公司）」（選填；不填就是每個人打開時自己填名字）'),
+      days: { type: 'integer', minimum: 1, maximum: 90, description: '新連結的有效天數，預設 14' },
+      due: str('希望對方回覆的期限 YYYY-MM-DD（選填，對方看得到）'),
+      pin: { type: 'boolean', description: '要 6 位數密碼，預設 false' },
+      new: { type: 'boolean', description: '就算有現成的也產生一條新的，預設 false' } }, required: ['video'] } },
   { name: 'set_review_status', description: '改一支影片的審核狀態：review 待審、changes 需要修改、approved 已核准。',
     inputSchema: { type: 'object', properties: { video: VIDEO, status: str('review / changes / approved', { enum: ['review', 'changes', 'approved'] }) }, required: ['video', 'status'] } },
 ];
@@ -133,7 +144,7 @@ function noteText(n, fps, start, showNew, no, near) {
 const b64 = buf => { let s = ''; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
 
 // ---------- the tools ----------
-async function callTool(name, args, call, d) {
+async function callTool(name, args, call, d, origin) {
   const video = async key => {
     const { files } = await call('/videos');
     const k = String(key || '').trim().toLowerCase();
@@ -159,6 +170,20 @@ async function callTool(name, args, call, d) {
   };
   const noteOf = async (v, ref) => { const { found: [n], res, no } = await notesOf(v, [ref]); return { n, res, no }; };
   const patchAll = async (v, ns, json) => { for (const n of ns) await call(`/videos/${encodeURIComponent(v.id)}/notes/${encodeURIComponent(n.id)}`, { method: 'PATCH', json }); };
+  // ---- share links ----
+  const linksOf = async v => (await call(`/videos/${encodeURIComponent(v.id)}/shares`)).shares.filter(x => x.expires > Date.now());
+  const day = t => new Date(t).toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei' });
+  const linkText = (x, v) => `${x.internal ? '【內部，不要給客戶】' : '【客戶】'}${x.label || '每個人自己填名字'}・到 ${day(x.expires)}`
+    + `${x.due ? `・回覆期限 ${x.due}` : ''}${x.pin ? `・密碼 ${x.pin}（請和連結分開傳）` : ''}${x.lockDevice ? '・限一台裝置' : ''}`
+    + `${x.opens == null ? '' : x.opens ? `・打開過 ${x.opens} 次` : '・還沒打開'}`
+    + `${x.progress && x.progress.current.name !== v.name ? `・會打開最新版 ${x.progress.current.name}` : ''}\n  ${origin}/s/#t=${x.token}`;
+  // the links that already work, shown above the notes; reading never makes one, and never fails because of them
+  const linkLines = async v => {
+    const live = await linksOf(v).catch(() => null);
+    if (!live) return '';
+    if (!live.length) return '分享連結：還沒有（使用者要的話用 get_share_link 產生）\n';
+    return '分享連結：\n' + live.slice(0, 5).map(x => '- ' + linkText(x, v)).join('\n') + (live.length > 5 ? `\n（另有 ${live.length - 5} 條）` : '') + '\n';
+  };
   const short = (n, no) => `#${no.get(n.id)}「${String(n.text).replace(/\s+/g, ' ').slice(0, 24)}」`;
   switch (name) {
     case 'list_videos': {
@@ -195,7 +220,7 @@ async function callTool(name, args, call, d) {
       const v = await video(args.video), res = await call(`/videos/${encodeURIComponent(v.id)}`);
       const { list, no } = numbered(res.notes), near = nearby(res.notes, no);
       const notes = list.filter(n => !args.open_only || isOpen(n));
-      const text = `■ ${v.name}  [${STATUS[res.info.status] || '待審'}]  共 ${res.notes.length} 則，未完成 ${res.notes.filter(isOpen).length} 則  id=${v.id}\n`
+      const text = `■ ${v.name}  [${STATUS[res.info.status] || '待審'}]  共 ${res.notes.length} 則，未完成 ${res.notes.filter(isOpen).length} 則  id=${v.id}\n` + await linkLines(v)
         + (notes.length ? notes.map(n => noteText(n, res.info.fps, res.info.startTc, false, no, near)).join('\n') : '（沒有意見）');
       return [{ type: 'text', text }, ...(args.images === false ? [] : thumbs(notes, no))];
     }
@@ -220,7 +245,7 @@ async function callTool(name, args, call, d) {
         for (const r of n.replies || []) out.push(`    ↳ ${r.by || '你'}：${String(r.text).replace(/\n/g, ' ')}`);
         return out.join('\n');
       };
-      const out = [`■ ${v.name}  待改 ${todo.length} 則${undecided.length ? `，另有 ${undecided.length} 則客戶意見還沒決定` : ''}  id=${v.id}`];
+      const out = [`■ ${v.name}  待改 ${todo.length} 則${undecided.length ? `，另有 ${undecided.length} 則客戶意見還沒決定` : ''}  id=${v.id}`, (await linkLines(v)).trimEnd()].filter(Boolean);
       if (!todo.length) out.push('\n目前沒有確定要改的意見。');
       else if (args.order === 'time') out.push('\n照時間：', ...todo.map(n => line(n)));
       else for (const k of [...new Set([...KIND_ORDER.slice(0, -1), ...todo.flatMap(n => partsOf(n).map(p => p.kind)), '其他'])]) {
@@ -264,6 +289,23 @@ async function callTool(name, args, call, d) {
       if (!String(args.text || '').trim()) throw new HttpError(400, '回覆內容是空的');
       await call(`/videos/${encodeURIComponent(v.id)}/notes/${encodeURIComponent(n.id)}/replies`, { method: 'POST', json: { text: args.text } });
       return '已回覆（對方看得到）。';
+    }
+    case 'get_share_link': {
+      const v = await video(args.video), cut = !!versionOf(v.name)?.internal, label = String(args.label || '').trim().slice(0, 40);
+      if (cut && args.audience === 'client') throw new HttpError(400, `「${v.name}」是內部版本，不能分享給客戶。要給客戶看請用檔名沒有「內部」的版本`);
+      const internal = cut || args.audience === 'internal';
+      if (args.due && !/^\d{4}-\d{2}-\d{2}$/.test(args.due)) throw new HttpError(400, 'due 要寫成 YYYY-MM-DD');
+      if (!args.new) {
+        // a link locked to one device only works for the person it was made for, so it must be asked for by name
+        const fit = (await linksOf(v)).filter(x => x.internal === internal && (label ? x.label === label : !x.lockDevice) && (!args.pin || x.pin));
+        if (fit.length > 1) return `「${v.name}」有 ${fit.length} 條能用的連結，請使用者選一條（要新的就用 new: true）：\n` + fit.map(x => '- ' + linkText(x, v)).join('\n');
+        if (fit.length) {
+          if (args.due) { await call(`/shares/${encodeURIComponent(fit[0].id)}`, { method: 'PATCH', json: { due: args.due } }); fit[0].due = args.due; }
+          return `現有的連結可以繼續用：\n- ${linkText(fit[0], v)}${args.days ? '\n（沿用舊連結，到期日沒有變；要照新的天數就用 new: true）' : ''}`;
+        }
+      }
+      const r = await call(`/videos/${encodeURIComponent(v.id)}/shares`, { method: 'POST', json: { label, days: args.days, due: args.due || null, pin: !!args.pin, internal } });
+      return `已產生新的分享連結：\n- ${linkText({ ...r, label, internal, due: args.due }, v)}\n（之後的新版本也用同一條連結；可以在片語的「分享」裡取消）`;
     }
     case 'set_review_status': {
       const v = await video(args.video);
@@ -309,7 +351,7 @@ export async function onRequest(ctx) {
     return j;
   };
   try {
-    const out = await callTool(params.name, params.arguments || {}, call, await db(env));
+    const out = await callTool(params.name, params.arguments || {}, call, await db(env), origin);
     return rpc(id, { content: typeof out === 'string' ? [{ type: 'text', text: out }] : out });
   } catch (err) {
     if (!(err instanceof HttpError)) console.error(err);
