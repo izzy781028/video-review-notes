@@ -774,7 +774,7 @@
   <h3 style="margin-top:0" class="iconLabel"><i data-ic="link"></i>分享審片連結</h3>
   <div class="small muted" id="shareVideo"></div>
   <form id="shareForm">
-    <label>對方（選填）<span class="small muted" style="font-weight:400">每個人打開連結會自己填名字；這裡寫公司或窗口，方便你分辨是哪一條連結</span></label>
+    <label>對方（選填）<span class="small muted" style="font-weight:400">每個人打開連結可以自己填名字（也可以跳過，會用「訪客 K7」這種代號）；這裡寫公司或窗口，方便你分辨是哪一條連結</span></label>
     <input id="shLabel" type="text" placeholder="例如：ABC 公司（可以留空）">
     <div class="bar">
       <label style="flex:1; margin:0">連結有效
@@ -844,11 +844,11 @@
 </dialog>
 <dialog id="nameDlg">
   <form id="nameForm">
-    <h3 style="margin-top:0">你的名字</h3>
-    <p class="small muted" style="margin:0 0 8px">這個連結可能有好幾位同事一起看。填上名字，你留的意見會顯示是你寫的，也只有你能修改。</p>
+    <h3 style="margin-top:0">你的名字<span class="small muted" style="font-weight:400">（可以不填）</span></h3>
+    <p class="small muted" style="margin:0 0 8px">填上名字，我們比較知道意見是誰留的。不想填就按「跳過」，會用一個代號顯示，之後隨時可以補填。</p>
     <div id="nameChips" class="bar" style="margin:0 0 6px"></div>
     <input id="nameInput" type="text" maxlength="30" placeholder="例如：陳小姐、行銷部 Amy" autocomplete="name" required>
-    <div class="bar"><span class="spacer" style="flex:1"></span><button class="primary">開始看片</button></div>
+    <div class="bar"><span class="spacer" style="flex:1"></span><button type="button" id="nameSkip">跳過</button><button class="primary" id="nameGo">開始看片</button></div>
   </form>
 </dialog>
 <dialog id="healthDlg">
@@ -3173,7 +3173,7 @@ ${D.timed.map(n => { const sh = shots[n.id], tall = sh && sh.h > sh.w;
   // ---------- share links for outside reviewers (owner) ----------
   const shareUrl = token => `${location.origin}/s/#t=${token}`;
   const shareMessage = (label, token, expires, hasPin, due) =>
-    `【片語・審片】${videoName}\n${label ? label + ' ' : ''}您好，請點下面的連結觀看影片，看到要修改的地方可以直接用說的或打字留言，意見存了就會傳給我們，不用另外送出。同事也可以用同一個連結，打開時填自己的名字就好：\n${shareUrl(token)}\n${due ? `麻煩在 ${dueText(due)}前回覆，謝謝！\n` : ''}（之後的修改版本也用同一個連結；連結有效到 ${new Date(expires).toLocaleDateString('zh-TW')}${hasPin ? '；打開時需要輸入另外提供的 6 位數密碼' : ''}）`;
+    `【片語・審片】${videoName}\n${label ? label + ' ' : ''}您好，請點下面的連結觀看影片，看到要修改的地方可以直接用說的或打字留言，意見存了就會傳給我們，不用另外送出。同事也可以用同一個連結，名字可填可不填：\n${shareUrl(token)}\n${due ? `麻煩在 ${dueText(due)}前回覆，謝謝！\n` : ''}（之後的修改版本也用同一個連結；連結有效到 ${new Date(expires).toLocaleDateString('zh-TW')}${hasPin ? '；打開時需要輸入另外提供的 6 位數密碼' : ''}）`;
   // a short update for LINE: which version is up, and how many of their points from last time were fixed
   function notifyMessage(sh) {
     const p = sh.progress, url = shareUrl(sh.token), name = sh.label.replace(/（.*?）|\(.*?\)/g, '').trim(), hi = name ? name + ' 您好' : '您好';
@@ -3609,21 +3609,49 @@ ${D.timed.map(n => { const sh = shots[n.id], tall = sh && sh.h > sh.w;
   let shareLabel = '';
   function showMe() {
     $('#who').textContent = `${guestMe.name}・審片`;
-    $('#btnMe').textContent = `我是 ${guestMe.name}・換人`;
+    $('#btnMe').textContent = guestMe.anon ? '補填名字' : `我是 ${guestMe.name}・換人`;
   }
+  // someone who skips the name gets a short code (訪客 K7), kept on this device, so two people who skip can be told apart
+  function guestCode(taken) {
+    const pick = set => set[crypto.getRandomValues(new Uint32Array(1))[0] % set.length];
+    let code;
+    for (let i = 0; i < 50; i++) { code = '訪客 ' + pick('ABCDEFGHJKLMNPQRSTUVWXYZ') + pick('23456789'); if (!taken.has(code)) break; }
+    return code;
+  }
+  const isCode = name => /^訪客 [A-Z]\d$/.test(name);
   // the names already used on this link, so a colleague on another device can pick theirs in one tap
   function askName(list = notes) {
-    const names = [...new Set(list.filter(n => n.rid).map(n => n.by).filter(x => x && x !== shareLabel))].slice(0, 8);
+    const names = [...new Set(list.filter(n => n.rid).map(n => n.by).filter(x => x && x !== shareLabel && !isCode(x)))].slice(0, 8);
     $('#nameChips').innerHTML = names.map(x => `<button type="button" class="small" data-name="${esc(x)}">${esc(x)}</button>`).join('');
     $('#nameChips').hidden = !names.length;
-    $('#nameInput').value = guestMe.name || '';
+    const first = !guestMe.name;
+    $('#nameInput').value = guestMe.anon ? '' : guestMe.name || '';
+    $('#nameSkip').textContent = first ? '跳過' : '取消';
+    $('#nameGo').textContent = first ? '開始看片' : '確定';
     $('#nameDlg').showModal();
     return new Promise(res => {
       $('#nameChips').onclick = e => { const b = e.target.closest('[data-name]'); if (b) { $('#nameInput').value = b.dataset.name; $('#nameInput').focus(); } };
+      $('#nameSkip').onclick = () => {
+        if (!guestMe.name) {
+          guestMe.name = guestCode(new Set(list.map(n => n.by))); guestMe.anon = true;
+          store.set(meKey(), guestMe); settings.reviewer = guestMe.name; showMe();
+        }
+        $('#nameDlg').close(); res();
+      };
       $('#nameForm').onsubmit = e => {
         e.preventDefault();
         const name = $('#nameInput').value.trim().slice(0, 30);
         if (!name) return;
+        if (guestMe.anon) { // the same person filling the name in later: the notes stay theirs and take the name
+          const code = guestMe.name;
+          delete guestMe.anon; guestMe.name = name; guestMe.people = { ...(guestMe.people || {}), [name]: guestMe.rid };
+          store.set(meKey(), guestMe); settings.reviewer = name;
+          $('#nameDlg').close(); showMe();
+          for (const n of notes) { if (n.rid === guestMe.rid && n.by === code) n.by = name; for (const r of n.replies || []) if (r.by === code) r.by = name; }
+          render();
+          api.req('/name', { method: 'POST', json: { code } }).catch(err => toast(err.message));
+          return res();
+        }
         const changed = guestMe.name && guestMe.name !== name;
         // a different person on the same device is a different reviewer; switching back gets your own notes back
         guestMe.people = { ...(guestMe.people || {}), ...(guestMe.name ? { [guestMe.name]: guestMe.rid } : {}) };
@@ -3635,7 +3663,7 @@ ${D.timed.map(n => { const sh = shots[n.id], tall = sh && sh.h > sh.w;
       };
     });
   }
-  $('#nameDlg').addEventListener('cancel', e => { if (!guestMe.name) e.preventDefault(); }); // a name is needed the first time
+  $('#nameDlg').addEventListener('cancel', e => { e.preventDefault(); $('#nameSkip').click(); }); // Esc or the phone's back gesture: skip
   $('#btnMe').onclick = () => askName();
   async function startGuest() {
     api.mode = 'guest';

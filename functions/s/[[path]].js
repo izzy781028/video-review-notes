@@ -8,7 +8,7 @@ import { resolveShare, who, whoLabel } from '../../lib/share.js';
 import { saveImage, imageResponse, deleteImage, inShareFamily, spendImage } from '../../lib/images.js';
 import { dueOf } from '../../lib/ops.js';
 import { listNotes, putNote, deleteNote, getVideo, patchVideo, STATUSES, notify, spend, dailyLimit, usedToday, addReply, deleteReply,
-  rememberNames, followLatest, earlierNotes, submitNotes, noteActivity, sendDigests } from '../../lib/core.js';
+  rememberNames, followLatest, earlierNotes, submitNotes, noteActivity, sendDigests, nameGuest } from '../../lib/core.js';
 
 const forGuest = notes => notes.map(({ decision, decisionNote, carried, origAuthor, ...n }) => n);
 
@@ -47,6 +47,7 @@ const api = handle(async ({ request, env, params, waitUntil }) => {
   if (path === '/media') return withCookies(await streamVideo(env, share.video, request));
 
   if (path === '/notes' && method === 'GET') return json({ notes: forGuest(await listNotes(d, share.video, share.internal ? undefined : me.author)) });
+  if (path === '/name' && method === 'POST') { await nameGuest(d, me, (await body(request)).code); return json({ ok: true }); }
   if ((m = path.match(/^\/notes\/([\w-]+)$/))) {
     if (method === 'PUT') {
       await putNote(d, share.video, m[1], await body(request), me);

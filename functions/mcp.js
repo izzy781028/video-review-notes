@@ -173,7 +173,7 @@ async function callTool(name, args, call, d, origin) {
   // ---- share links ----
   const linksOf = async v => (await call(`/videos/${encodeURIComponent(v.id)}/shares`)).shares.filter(x => x.expires > Date.now());
   const day = t => new Date(t).toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei' });
-  const linkText = (x, v) => `${x.internal ? '【內部，不要給客戶】' : '【客戶】'}${x.label || '每個人自己填名字'}・到 ${day(x.expires)}`
+  const linkText = (x, v) => `${x.internal ? '【內部，不要給客戶】' : '【客戶】'}${x.label || '每個人自己填名字（可跳過）'}・到 ${day(x.expires)}`
     + `${x.due ? `・回覆期限 ${x.due}` : ''}${x.pin ? `・密碼 ${x.pin}（請和連結分開傳）` : ''}${x.lockDevice ? '・限一台裝置' : ''}`
     + `${x.opens == null ? '' : x.opens ? `・打開過 ${x.opens} 次` : '・還沒打開'}`
     + `${x.progress && x.progress.current.name !== v.name ? `・會打開最新版 ${x.progress.current.name}` : ''}\n  ${origin}/s/#t=${x.token}`;
